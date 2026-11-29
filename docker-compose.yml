@@ -1,0 +1,10 @@
+services:
+  loom-guide:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: four-shaft-loom-guide:latest
+    container_name: four-shaft-loom-guide
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
