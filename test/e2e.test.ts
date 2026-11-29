@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Store, createInitialState } from '../src/loom/store';
+import { Store, canReportCurrent, createInitialState, isShuttleCurrent } from '../src/loom/store';
 import {
   canWeave,
   findActions,
@@ -177,5 +177,63 @@ describe('端到端：先织再改绑完整会话', () => {
     expect(canWeave(0, state.tieUp)).toBe(false);
     expect(findMinRetiePlan([0], state.tieUp).feasible).toBe(false);
     expect(maskLabel(0)).toBe('空绑');
+  });
+
+  it('带配色完整会话：归段→确认→报完→换段重确认→改色失效→再确认→织完', () => {
+    const store = new Store(createInitialState());
+    store.dispatch({ type: 'setPickCount', count: 5 });
+    // 色号：A A B B B；纹板全部要求综1；左1 绑综1 → 全程可织
+    ['A', 'A', 'B', 'B', 'B'].forEach((color, pick) => {
+      store.dispatch({ type: 'setPickColor', pick, color });
+      store.dispatch({ type: 'togglePickShaft', pick, shaftBit: 0 });
+    });
+    store.dispatch({ type: 'toggleTreadleShaft', treadle: 0, shaftBit: 0 });
+
+    // 有配色但未确认：第 1 纬不能报完
+    expect(canReportCurrent(store.getState())).toBe(false);
+    store.dispatch({ type: 'confirmShuttle' });
+    expect(canReportCurrent(store.getState())).toBe(true);
+
+    // A 段两纬：确认照用，连续报完
+    store.dispatch({ type: 'advance' });
+    expect(store.getState().wovenCount).toBe(1);
+    expect(isShuttleCurrent(store.getState())).toBe(true);
+    store.dispatch({ type: 'advance' });
+    expect(store.getState().wovenCount).toBe(2);
+
+    // 进入 B 段：确认失效，必须重新确认
+    expect(isShuttleCurrent(store.getState())).toBe(false);
+    expect(canReportCurrent(store.getState())).toBe(false);
+    store.dispatch({ type: 'confirmShuttle' });
+    expect(canReportCurrent(store.getState())).toBe(true);
+
+    // 织到 B 段中段时改“当前纬”色号（第 4 纬 B→C）：当前段色号变化，确认立即失效
+    store.dispatch({ type: 'advance' }); // 第 3 纬报完，wovenCount=3，当前为第 4 纬（B 段）
+    expect(isShuttleCurrent(store.getState())).toBe(true);
+    store.dispatch({ type: 'setPickColor', pick: 3, color: 'C' });
+    expect(isShuttleCurrent(store.getState())).toBe(false);
+    expect(canReportCurrent(store.getState())).toBe(false);
+
+    // 重新确认后织完当前段（第 4 纬 C）
+    store.dispatch({ type: 'confirmShuttle' });
+    expect(canReportCurrent(store.getState())).toBe(true);
+    store.dispatch({ type: 'advance' });
+    expect(store.getState().wovenCount).toBe(4);
+
+    // 第 5 纬是独立的 B 段：进入新段需重新确认，未确认不能报完
+    expect(isShuttleCurrent(store.getState())).toBe(false);
+    expect(canReportCurrent(store.getState())).toBe(false);
+    store.dispatch({ type: 'confirmShuttle' });
+    expect(canReportCurrent(store.getState())).toBe(true);
+    store.dispatch({ type: 'advance' });
+    expect(store.getState().wovenCount).toBe(5);
+
+    // 撤回报完回到第 5 纬：报完最后一纬时确认已随“无当前纬”清空，需重新确认
+    store.dispatch({ type: 'undo' });
+    expect(store.getState().wovenCount).toBe(4);
+    expect(isShuttleCurrent(store.getState())).toBe(false);
+    expect(canReportCurrent(store.getState())).toBe(false);
+    store.dispatch({ type: 'confirmShuttle' });
+    expect(canReportCurrent(store.getState())).toBe(true);
   });
 });

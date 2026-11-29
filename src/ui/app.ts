@@ -1,5 +1,5 @@
 import { h, on, type Child } from './dom';
-import { Store, type LoomState } from '../loom/store';
+import { Store, type LoomState, canReportCurrent, isShuttleCurrent } from '../loom/store';
 import {
   MAX_PICKS,
   MIN_PICKS,
@@ -15,6 +15,12 @@ import {
   type PressAction,
   type RetiePlan,
 } from '../loom/core';
+import {
+  findColorSegments,
+  nextShuttleChangeIndex,
+  remainingInSegment,
+  segmentAt,
+} from '../loom/segments';
 
 function shaftPills(
   mask: number,
@@ -47,10 +53,12 @@ function sectionCard(title: string, intro: string, body: Child): HTMLElement {
 }
 
 function renderPicks(store: Store, state: LoomState): HTMLElement {
+  const segmentStarts = new Set(findColorSegments(state.colors).map((s) => s.start));
   const pickRows = state.picks.map((mask, i) => {
     const woven = i < state.wovenCount;
     const isNext = i === state.wovenCount;
     const invalid = mask === 0;
+    const color = state.colors[i];
     const rowCls = [
       'pick-row',
       woven ? 'woven' : '',
@@ -64,11 +72,38 @@ function renderPicks(store: Store, state: LoomState): HTMLElement {
         ? h('span', { class: 'tag tag-next', text: '下一纬' })
         : h('span', { class: 'tag tag-pending', text: '待织' });
 
+    const colorInput = on(
+      h('input', {
+        class: 'color-input',
+        type: 'text',
+        value: color,
+        placeholder: '色号',
+        ariaLabel: `第 ${i + 1} 纬色号`,
+      }),
+      'change',
+      (e) => {
+        store.dispatch({
+          type: 'setPickColor',
+          pick: i,
+          color: (e.target as HTMLInputElement).value,
+        });
+      },
+    );
+
+    const colorTags: Child[] = [colorInput];
+    if (color) {
+      colorTags.push(h('span', { class: 'tag tag-color', text: `色号 ${color}` }));
+    }
+    if (segmentStarts.has(i)) {
+      colorTags.push(h('span', { class: 'tag tag-seg', text: '色段起点' }));
+    }
+
     return h('div', { class: rowCls },
       h('div', { class: 'pick-head' },
         h('span', { class: 'pick-no', text: `第 ${i + 1} 纬` }),
         status,
       ),
+      h('div', { class: 'pick-color' }, colorTags),
       shaftPills(mask, (bit) => store.dispatch({ type: 'togglePickShaft', pick: i, shaftBit: bit })),
       h('div', { class: 'pick-req' },
         invalid
@@ -98,8 +133,8 @@ function renderPicks(store: Store, state: LoomState): HTMLElement {
     h('div', { class: 'pick-list' }, pickRows),
   );
   return sectionCard(
-    '① 纹板录入',
-    '最多 24 纬；每纬点选本纬需要提起的综框（综 1–4），至少选一框。已织纬仍可更正纹板。',
+    '① 纹板与配色',
+    '最多 24 纬；每纬点选本纬需要提起的综框（综 1–4，至少选一框）并填色号。连续同色号的纬自动归为一个色段，已织纬仍可更正。',
     body,
   );
 }
@@ -168,18 +203,101 @@ function actionText(action: PressAction, state: LoomState): { main: string; sub:
   };
 }
 
-function renderGuide(store: Store, state: LoomState): HTMLElement {
+/**
+ * 换梭提示面板：当前色号、本段还剩几纬、下一次在哪一纬换梭，以及换梭确认。
+ */
+function renderShuttlePanel(
+  store: Store,
+  state: LoomState,
+  onStale: (text: string) => void,
+): HTMLElement {
+  const index = state.wovenCount;
+  const color = state.colors[index];
+
+  if (!color) {
+    return h('div', { class: 'shuttle-panel' },
+      h('div', { class: 'alert alert-muted' },
+        h('strong', { text: '本纬未填色号。' }),
+        h('span', { class: 'muted small', text: '无配色时不要求换梭确认，沿用原规则：当前实绑能织出本纬即可报完。' }),
+      ),
+    );
+  }
+
+  const segment = segmentAt(state.colors, index);
+  const remaining = remainingInSegment(state.colors, index);
+  const nextIdx = nextShuttleChangeIndex(state.colors, index);
+  const confirmed = isShuttleCurrent(state);
+
+  const infoItems: Child[] = [
+    h('li', { text: `当前色号：${color}` }),
+    segment
+      ? h('li', {
+          text: `本段范围：第 ${segment.start + 1}–${segment.end + 1} 纬（共 ${segment.end - segment.start + 1} 纬）`,
+        })
+      : null,
+    h('li', { text: `本段还剩 ${remaining} 纬（含本纬）` }),
+    nextIdx === null
+      ? h('li', { text: '本段之后没有其它色号的纬了，无需再换梭。' })
+      : h('li', {
+          text: `下一次换梭：第 ${nextIdx + 1} 纬，由色号 ${color} 换为色号 ${state.colors[nextIdx]}。`,
+        }),
+  ];
+
+  const confirmBox = confirmed
+    ? h('div', { class: 'alert alert-ok' },
+        h('strong', { text: '换梭已确认。' }),
+        h('span', {
+          class: 'small',
+          text: `已于第 ${state.shuttle?.pick !== undefined ? state.shuttle.pick + 1 : index + 1} 纬确认梭色与本段（起点第 ${state.shuttle?.segmentStart !== undefined ? state.shuttle.segmentStart + 1 : '?'} 纬、色号 ${state.shuttle?.color ?? color}）一致。`,
+        }),
+      )
+    : h('div', { class: 'alert alert-bad' },
+        h('strong', { text: '尚未确认梭色。' }),
+        h('span', { class: 'small', text: '请核对当前梭内色号与本段色号一致后确认；有配色时未确认不能报完。' }),
+        on(
+          h('button', {
+            class: 'btn btn-primary',
+            text: '确认梭色与本段一致',
+          }),
+          'click',
+          () => {
+            // 版本取自本次渲染快照：若另一标签页已抢先改动，本页快照即过期，CAS 会退回
+            const outcome = store.dispatch({
+              type: 'confirmShuttle',
+              expectedVersion: state.version,
+            });
+            if (outcome.kind === 'stale') {
+              onStale('另一处（如另一标签页）已改动纹板、配色或进度，请按下方最新的当前纬、色段起点、色号与确认状态核对后再操作。');
+            }
+          },
+        ),
+      );
+
+  return h('div', { class: 'shuttle-panel' },
+    h('ul', { class: 'shuttle-info' }, infoItems),
+    confirmBox,
+  );
+}
+
+function renderGuide(
+  store: Store,
+  state: LoomState,
+  notice: { text: string } | null,
+  onStale: (text: string) => void,
+): HTMLElement {
   let body: Child;
   if (state.wovenCount >= state.pickCount) {
     body = h('div', { class: 'alert alert-ok' },
       h('strong', { text: '全部纬数已报完。' }),
-      h('span', { text: '可在上方更正纹板或继续调整实绑；如需重织可撤回报完。' }),
+      h('span', { text: '可在上方更正纹板、配色或继续调整实绑；如需重织可撤回报完。' }),
     );
   } else {
     const target = state.picks[state.wovenCount];
     const invalid = target === 0;
     const actions = invalid ? [] : findActions(target, state.tieUp);
     const weavable = !invalid && canWeave(target, state.tieUp);
+    const reportable = canReportCurrent(state);
+    const color = state.colors[state.wovenCount];
 
     const actionCards = actions.map((action) => {
       const { main, sub } = actionText(action, state);
@@ -189,7 +307,20 @@ function renderGuide(store: Store, state: LoomState): HTMLElement {
       );
     });
 
+    const missingConfirm = Boolean(color) && !isShuttleCurrent(state);
+    const advanceTitle = invalid
+      ? '该纬纹板未选综框，不能报完'
+      : !weavable
+        ? '只有当前实绑能织出本纬时才能报完'
+        : missingConfirm
+          ? '有配色时需先确认梭色与当前色段一致才能报完'
+          : '';
+
     body = h('div', {},
+      notice ? h('div', { class: 'alert alert-stale', role: 'alert' },
+        h('strong', { text: '操作已退回：' }),
+        h('span', { class: 'small', text: notice.text }),
+      ) : null,
       h('div', { class: 'guide-head' },
         h('div', {},
           h('div', { class: 'guide-title', text: `第 ${state.wovenCount + 1} 纬` }),
@@ -199,6 +330,9 @@ function renderGuide(store: Store, state: LoomState): HTMLElement {
         ),
         h('div', { class: 'progress-text', text: `进度 ${state.wovenCount} / ${state.pickCount}` }),
       ),
+      renderShuttlePanel(store, state, () => {
+        onStale('另一处（如另一标签页）已改动纹板、配色或进度，请按下方最新的当前纬、色段起点、色号与确认状态核对后再操作。');
+      }),
       weavable
         ? h('div', { class: 'alert alert-ok' },
             h('strong', { text: '可以织：' }),
@@ -218,11 +352,19 @@ function renderGuide(store: Store, state: LoomState): HTMLElement {
           h('button', {
             class: 'btn btn-primary',
             text: '报完本纬',
-            disabled: !weavable,
-            title: weavable ? '' : '只有当前实绑能织出本纬时才能报完',
+            disabled: !reportable,
+            title: advanceTitle,
           }),
           'click',
-          () => store.dispatch({ type: 'advance' }),
+          () => {
+            const outcome = store.dispatch({
+              type: 'advance',
+              expectedVersion: state.version,
+            });
+            if (outcome.kind === 'stale') {
+              onStale('另一处（如另一标签页）已改动当前纬、色段起点、色号、确认状态或进度，本纬报完未记录；请按页面最新状态核对后再操作。');
+            }
+          },
         ),
         on(
           h('button', {
@@ -246,8 +388,8 @@ function renderGuide(store: Store, state: LoomState): HTMLElement {
     );
   }
   return sectionCard(
-    '③ 下一纬踩法指引',
-    '只按当前实绑给出踩法：踩一板，或左右各踩一板；合提综框必须与本纬要求完全相同。能织才可报完。',
+    '③ 下一纬踩法与换梭指引',
+    '按连续同色号归段，提示本段剩余纬数与下一次换梭位置；有配色时，须先确认梭色与当前色段一致、且当前实绑能织出本纬，才可报完。',
     body,
   );
 }
@@ -358,18 +500,28 @@ function renderPlan(store: Store, state: LoomState): HTMLElement {
 }
 
 export function mountApp(root: HTMLElement, store: Store): void {
+  // 过期退回提示只存活在当前页面视图里：任何成功的状态变更（含跨标签页同步）
+  // 触发的重渲染都会把它清掉；只有显式的 stale 退回会重新设置。
+  let notice: { text: string } | null = null;
+
+  // 退回回调操作的是 mountApp 作用域内的 notice 绑定，保证随后 render 能读到
+  const onStale = (text: string): void => {
+    notice = { text };
+    render();
+  };
+
   const render = (): void => {
     const state = store.getState();
     const header = h('header', { class: 'app-header' },
       h('div', {},
         h('h1', { text: '四综手织机 · 织纬指引' }),
-        h('p', { class: 'subtitle', text: '四综框、左右各三踏板：先看能否织下一纬，再为余纬算最少改绑。' }),
+        h('p', { class: 'subtitle', text: '四综框、左右各三踏板：看色段换梭、看踩法织纬，再为余纬算最少改绑。' }),
       ),
       on(
         h('button', {
           class: 'btn btn-ghost',
           text: '全部重置',
-          title: '清空纹板、实绑、锁定与进度',
+          title: '清空纹板、配色、实绑、锁定与进度',
         }),
         'click',
         () => {
@@ -384,14 +536,18 @@ export function mountApp(root: HTMLElement, store: Store): void {
       header,
       renderPicks(store, state),
       renderTreadles(store, state),
-      renderGuide(store, state),
+      renderGuide(store, state, notice, onStale),
       renderPlan(store, state),
       h('footer', { class: 'app-footer' },
-        h('span', { class: 'muted small', text: '数据仅保存在本机浏览器（localStorage），不上传。' }),
+        h('span', { class: 'muted small', text: '数据仅保存在本机浏览器（localStorage），不上传；同一浏览器的多个标签页共用一份记录，过期操作会自动退回并显示最新状态。' }),
       ),
     );
   };
 
-  store.subscribe(render);
+  // 任何成功写入（含跨标签页 storage 同步）都会清掉旧的退回提示并重渲染
+  store.subscribe(() => {
+    notice = null;
+    render();
+  });
   render();
 }

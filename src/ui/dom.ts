@@ -6,6 +6,9 @@ export type Attrs = {
   disabled?: boolean;
   type?: string;
   ariaLabel?: string;
+  value?: string;
+  placeholder?: string;
+  role?: string;
 };
 
 export type Child = Node | string | null | undefined | false | Child[];
@@ -31,7 +34,7 @@ export function h<K extends keyof HTMLElementTagNameMap>(
   const el = document.createElement(tag);
   if (attrs.class) el.className = attrs.class;
   if (attrs.text !== undefined) el.textContent = attrs.text;
-  if (attrs.title !== undefined) el.title = attrs.title;
+  if (attrs.title) el.title = attrs.title;
   if (el instanceof HTMLButtonElement) {
     // 所有按钮显式声明为普通按钮，避免默认 submit 行为吞掉点击
     el.type = attrs.type === 'submit' ? 'submit' : 'button';
@@ -39,7 +42,13 @@ export function h<K extends keyof HTMLElementTagNameMap>(
   if (attrs.disabled !== undefined && el instanceof HTMLButtonElement) {
     el.disabled = attrs.disabled;
   }
+  if (el instanceof HTMLInputElement) {
+    if (attrs.type) el.type = attrs.type;
+    if (attrs.value !== undefined) el.value = attrs.value;
+    if (attrs.placeholder) el.placeholder = attrs.placeholder;
+  }
   if (attrs.ariaLabel) el.setAttribute('aria-label', attrs.ariaLabel);
+  if (attrs.role) el.setAttribute('role', attrs.role);
   appendChildren(el, children);
   return el;
 }

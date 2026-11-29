@@ -232,6 +232,41 @@ h3 {
   color: var(--muted);
 }
 
+.tag-color {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.tag-seg {
+  background: var(--gold-soft);
+  color: var(--gold);
+}
+
+.pick-color {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 2px;
+  flex-wrap: wrap;
+}
+
+.color-input {
+  width: 92px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 13.5px;
+  color: var(--ink);
+  background: #fff;
+}
+
+.color-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
 /* ---------- 踏板 ---------- */
 
 .treadle-grid {
@@ -335,6 +370,43 @@ h3 {
 .alert-plan {
   background: var(--gold-soft);
   border: 1px solid #e4d59c;
+}
+
+.alert-muted {
+  background: #f0ede7;
+  border: 1px solid var(--line);
+}
+
+.alert-stale {
+  background: var(--red-soft);
+  border: 1px solid #ecc2bc;
+}
+
+/* ---------- 换梭提示 ---------- */
+
+.shuttle-panel {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+  margin: 10px 0;
+  background: #fbf8f2;
+}
+
+.shuttle-info {
+  margin: 0 0 8px;
+  padding-left: 18px;
+  font-size: 13.5px;
+  display: grid;
+  gap: 3px;
+}
+
+.shuttle-panel .alert {
+  margin: 8px 0 0;
+}
+
+.shuttle-panel .btn {
+  align-self: flex-start;
+  margin-top: 4px;
 }
 
 .action-list {

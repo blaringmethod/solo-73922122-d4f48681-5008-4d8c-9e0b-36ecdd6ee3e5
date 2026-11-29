@@ -26,9 +26,9 @@ describe('真实 DOM 交互', () => {
   it('渲染四个分区与初始 4 纬', () => {
     const root = document.getElementById('app') as HTMLElement;
     mountApp(root, new Store(createInitialState()));
-    expect(root.textContent).toContain('① 纹板录入');
+    expect(root.textContent).toContain('① 纹板与配色');
     expect(root.textContent).toContain('② 踏板实绑');
-    expect(root.textContent).toContain('③ 下一纬踩法指引');
+    expect(root.textContent).toContain('③ 下一纬踩法与换梭指引');
     expect(root.textContent).toContain('④ 改绑清单（未织纬）');
     expect(root.querySelectorAll('.pick-row').length).toBe(4);
     expect(root.querySelectorAll('.treadle-row').length).toBe(6);
@@ -140,5 +140,183 @@ describe('真实 DOM 交互', () => {
     }
     expect(store.getState().pickCount).toBe(1);
     expect(ctl().querySelectorAll('button')[0].disabled).toBe(true);
+  });
+});
+
+describe('换梭提示与确认（真实 DOM）', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '<div id="app"></div>';
+    localStorage.clear();
+  });
+
+  /** 配出 3 纬 A/A/B、第 1 纬综1、左1 绑综1 的可织场景。 */
+  function setupColored(): { root: HTMLElement; store: Store } {
+    const root = document.getElementById('app') as HTMLElement;
+    const store = new Store(createInitialState());
+    mountApp(root, store);
+    store.dispatch({ type: 'setPickCount', count: 3 });
+    store.dispatch({ type: 'setPickColor', pick: 0, color: 'A' });
+    store.dispatch({ type: 'setPickColor', pick: 1, color: 'A' });
+    store.dispatch({ type: 'setPickColor', pick: 2, color: 'B' });
+    store.dispatch({ type: 'togglePickShaft', pick: 0, shaftBit: 0 });
+    store.dispatch({ type: 'togglePickShaft', pick: 1, shaftBit: 0 });
+    store.dispatch({ type: 'togglePickShaft', pick: 2, shaftBit: 0 });
+    store.dispatch({ type: 'toggleTreadleShaft', treadle: 0, shaftBit: 0 });
+    return { root, store };
+  }
+
+  it('色段提示显示本段剩余纬数与下一次换梭位置', () => {
+    const { root } = setupColored();
+    const text = root.textContent ?? '';
+    expect(text).toContain('本段还剩 2 纬');
+    expect(text).toContain('第 3 纬');
+    expect(text).toContain('换为色号 B');
+    expect(text).toContain('色段起点');
+  });
+
+  it('有配色未确认时报完禁用；确认后可报完，同段第二纬确认照用', () => {
+    const { root, store } = setupColored();
+    const reportBtn = (): HTMLButtonElement => findButton(root, '报完本纬');
+    expect(reportBtn().disabled).toBe(true);
+    expect(root.textContent).toContain('尚未确认梭色');
+
+    findButton(root, '确认梭色与本段一致').click();
+    expect(store.getState().shuttle).not.toBeNull();
+    expect(root.textContent).toContain('换梭已确认');
+    expect(reportBtn().disabled).toBe(false);
+
+    reportBtn().click();
+    expect(store.getState().wovenCount).toBe(1);
+    // 进入同段第 2 纬：确认仍有效，无需再确认即可报完
+    expect(root.textContent).toContain('本段还剩 1 纬');
+    expect(findButtons(root, '确认梭色与本段一致').length).toBe(0);
+    expect(reportBtn().disabled).toBe(false);
+
+    reportBtn().click();
+    expect(store.getState().wovenCount).toBe(2);
+    // 进入 B 段：确认失效，必须重新确认
+    expect(root.textContent).toContain('尚未确认梭色');
+    expect(reportBtn().disabled).toBe(true);
+  });
+
+  it('改当前纬色号后确认失效（即使能织也不能报完），改回也不自动恢复', () => {
+    const { root, store } = setupColored();
+    findButton(root, '确认梭色与本段一致').click();
+    expect(store.getState().shuttle).not.toBeNull();
+
+    // 改当前纬（第 1 纬）色号 A→C：当前段色号改变
+    const firstPick = root.querySelector('.pick-row') as HTMLElement;
+    const input = firstPick.querySelector('.color-input') as HTMLInputElement;
+    input.value = 'C';
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(store.getState().shuttle).toBeNull();
+    expect(findButton(root, '报完本纬').disabled).toBe(true);
+    expect(root.textContent).toContain('尚未确认梭色');
+
+    // 改回 A：确认不自动恢复，仍需重新确认
+    input.value = 'A';
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(store.getState().shuttle).toBeNull();
+    expect(findButton(root, '报完本纬').disabled).toBe(true);
+  });
+
+  it('只改段尾/别段：当前确认照用，报完仍可用', () => {
+    const { root, store } = setupColored();
+    findButton(root, '确认梭色与本段一致').click();
+
+    // 改别段（第 3 纬 B→C），当前 A 段身份不变
+    const thirdPick = root.querySelectorAll('.pick-row')[2] as HTMLElement;
+    const inputB = thirdPick.querySelector('.color-input') as HTMLInputElement;
+    inputB.value = 'C';
+    inputB.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(store.getState().shuttle).not.toBeNull();
+    expect(findButton(root, '报完本纬').disabled).toBe(false);
+  });
+
+  it('无配色（空色号）时不要求确认，能织即可报完', () => {
+    const root = document.getElementById('app') as HTMLElement;
+    const store = new Store(createInitialState());
+    mountApp(root, store);
+    store.dispatch({ type: 'setPickCount', count: 1 });
+    const firstPick = root.querySelector('.pick-row') as HTMLElement;
+    (firstPick.querySelectorAll('.shaft-pill')[0] as HTMLButtonElement).click();
+    const firstTreadle = root.querySelector('.treadle-row') as HTMLElement;
+    (firstTreadle.querySelectorAll('.shaft-pill')[0] as HTMLButtonElement).click();
+
+    expect(root.textContent).toContain('本纬未填色号');
+    expect(findButtons(root, '确认梭色与本段一致').length).toBe(0);
+    expect(findButton(root, '报完本纬').disabled).toBe(false);
+  });
+});
+
+describe('两标签页：改色后旧标签页尝试报完被退回', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    document.body.innerHTML = '<div id="tab-a"></div><div id="tab-b"></div>';
+  });
+
+  it('A 页改色后，B 页（旧视图）报完被退回并显示最新状态，进度只记一次', () => {
+    // 预置共享存档：2 纬同色 A、能织、已确认，version=0
+    const seed = createInitialState();
+    const seeded: typeof seed = {
+      ...seed,
+      pickCount: 2,
+      picks: [0b0001, 0b0001],
+      colors: ['A', 'A'],
+      tieUp: {
+        treadles: seed.tieUp.treadles.map((t, i) =>
+          i === 0 ? { ...t, mask: 0b0001 } : t,
+        ),
+      },
+      shuttle: { pick: 0, color: 'A', segmentStart: 0 },
+    };
+    const { plan: _plan, ...persisted } = seeded;
+    localStorage.setItem('four-shaft-loom-state-v1', JSON.stringify(persisted));
+
+    const rootA = document.getElementById('tab-a') as HTMLElement;
+    const rootB = document.getElementById('tab-b') as HTMLElement;
+    const tabA = new Store();
+    const tabB = new Store();
+    mountApp(rootA, tabA);
+    mountApp(rootB, tabB);
+
+    // 两页初始一致：第 1 纬、色号 A、已确认、可报完
+    expect(findButton(rootB, '报完本纬').disabled).toBe(false);
+    expect(tabA.getState().version).toBe(0);
+    expect(tabB.getState().version).toBe(0);
+
+    // A 页把第 1 纬色号 A 改成 C：当前段身份变化、确认失效、版本推进到 1
+    tabA.dispatch({ type: 'setPickColor', pick: 0, color: 'C' });
+    expect(tabA.getState().shuttle).toBeNull();
+    expect(tabA.getState().version).toBe(1);
+
+    // B 页此时仍是旧渲染快照（真实浏览器里 storage 事件异步到达，织工可能先点击）。
+    // 点击旧快照上的“报完本纬”：CAS 发现 localStorage 版本已领先，退回并同步最新状态。
+    findButton(rootB, '报完本纬').click();
+
+    // 退回：B 页进度没有推进，且已同步到 A 页的最新色号 C
+    expect(tabB.getState().wovenCount).toBe(0);
+    expect(tabB.getState().version).toBe(1);
+    expect(tabB.getState().colors[0]).toBe('C');
+    expect(tabB.getState().shuttle).toBeNull();
+
+    // 界面给出退回提示并显示最新状态（新色号、需重新确认、报完禁用）
+    expect(rootB.textContent).toContain('操作已退回');
+    expect(rootB.textContent).toContain('当前色号：C');
+    expect(rootB.textContent).toContain('尚未确认梭色');
+    expect(findButton(rootB, '报完本纬').disabled).toBe(true);
+
+    // 落盘只保留 A 页的改色结果，没有任何报完记录
+    const stored = JSON.parse(localStorage.getItem('four-shaft-loom-state-v1') ?? '{}') as {
+      wovenCount: number;
+      version: number;
+      colors: string[];
+    };
+    expect(stored.wovenCount).toBe(0);
+    expect(stored.version).toBe(1);
+    expect(stored.colors).toEqual(['C', 'A']);
+
+    tabA.destroy();
+    tabB.destroy();
   });
 });
